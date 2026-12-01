@@ -50,7 +50,7 @@ class ShizukuPermissionHandler extends ChangeNotifier {
         _set(ShizukuState.notRunning);
         return;
       }
-      if (await _api.checkPermission()) {
+      if ((await _api.checkPermission()) ?? false) {
         _set(ShizukuState.granted);
         return;
       }
@@ -72,7 +72,7 @@ class ShizukuPermissionHandler extends ChangeNotifier {
         _set(ShizukuState.notRunning);
         return false;
       }
-      final ok = await _api.requestPermission();
+      final ok = (await _api.requestPermission()) ?? false;
       _set(ok ? ShizukuState.granted : ShizukuState.denied);
       return ok;
     } catch (_) {
