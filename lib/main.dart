@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
 
+import 'core/app_paths.dart';
 import 'ui/home_page.dart';
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await AppPaths.load();
   runApp(const SfArenaApp());
 }
 

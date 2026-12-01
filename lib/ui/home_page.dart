@@ -7,7 +7,8 @@ import '../core/texture_index.dart';
 import '../core/xml_index.dart';
 import 'editor_page.dart';
 
-/// Стартовый экран: доступ к Shizuku, список XML (с подпапками) и папок текстур.
+/// Стартовый экран. Показывает только то, что найдено: XML, папки текстур.
+/// Пустые разделы не выводятся.
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
 
@@ -61,7 +62,8 @@ class _HomePageState extends State<HomePage> {
             'или включите "Доступ ко всем файлам".';
       } else {
         _xmls = await scanXmlFiles(AppPaths.xmlDir);
-        _tex = await TextureIndex.build(AppPaths.texDir);
+        final roots = <String>[AppPaths.texDir, ...AppPaths.extraTexDirs];
+        _tex = await TextureIndex.build(roots);
       }
     } catch (e) {
       _error = 'Ошибка сканирования: $e';
@@ -135,8 +137,77 @@ class _HomePageState extends State<HomePage> {
     if (ok == true) {
       AppPaths.xmlDir = xmlCtrl.text.trim();
       AppPaths.texDir = texCtrl.text.trim();
+      await AppPaths.save();
       await _refresh();
     }
+  }
+
+  /// Окно дополнительных папок текстур: добавить, удалить. Сохраняется между запусками.
+  Future<void> _manageExtraDirs() async {
+    final ctrl = TextEditingController();
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (dctx, setDlg) {
+          return AlertDialog(
+            title: const Text('Дополнительные текстуры'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (final d in AppPaths.extraTexDirs)
+                    ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(d, style: const TextStyle(fontSize: 13)),
+                      trailing: IconButton(
+                        tooltip: 'Удалить',
+                        icon: const Icon(Icons.delete_outline),
+                        onPressed: () {
+                          AppPaths.extraTexDirs.remove(d);
+                          setDlg(() {});
+                        },
+                      ),
+                    ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: ctrl,
+                    decoration: const InputDecoration(
+                      labelText: 'Путь к папке (подпапки сканируются)',
+                      isDense: true,
+                    ),
+                  ),
+                  Align(
+                    alignment: Alignment.centerRight,
+                    child: TextButton.icon(
+                      icon: const Icon(Icons.add),
+                      label: const Text('Добавить'),
+                      onPressed: () {
+                        final t = ctrl.text.trim();
+                        if (t.isNotEmpty && !AppPaths.extraTexDirs.contains(t)) {
+                          AppPaths.extraTexDirs.add(t);
+                          ctrl.clear();
+                          setDlg(() {});
+                        }
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              FilledButton(
+                onPressed: () => Navigator.pop(dctx),
+                child: const Text('Готово'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    await AppPaths.save();
+    await _refresh();
   }
 
   /// Папка текстур, чьё имя встречается в пути XML (с подпапками).
@@ -144,21 +215,23 @@ class _HomePageState extends State<HomePage> {
     final tex = _tex;
     if (tex == null) return null;
     final rel = x.relative.toLowerCase();
-    for (final f in tex.folderCounts.keys) {
-      if (f != '(корень)' && rel.contains(f.toLowerCase())) return f;
+    for (final f in tex.folders) {
+      if (f.name != '(корень)' && rel.contains(f.name.toLowerCase())) {
+        return f.name;
+      }
     }
     return null;
   }
 
   bool _folderLinked(String folder) {
+    if (folder == '(корень)') return false;
     final f = folder.toLowerCase();
     return _xmls.any((x) => x.relative.toLowerCase().contains(f));
   }
 
   @override
   Widget build(BuildContext context) {
-    final folders = (_tex?.folderCounts.entries.toList() ?? [])
-      ..sort((a, b) => a.key.toLowerCase().compareTo(b.key.toLowerCase()));
+    final folders = _tex?.folders ?? const <TexFolder>[];
 
     // Группировка по подпапкам, порядок сохраняется (сортировка уже сделана при сканировании).
     final groups = <String, List<XmlFile>>{};
@@ -173,6 +246,11 @@ class _HomePageState extends State<HomePage> {
       appBar: AppBar(
         title: const Text('sfarena'),
         actions: [
+          IconButton(
+            tooltip: 'Доп. папки текстур',
+            icon: const Icon(Icons.create_new_folder_outlined),
+            onPressed: _manageExtraDirs,
+          ),
           IconButton(
             tooltip: 'Пути',
             icon: const Icon(Icons.folder_open),
@@ -194,24 +272,29 @@ class _HomePageState extends State<HomePage> {
                 children: [
                   _accessCard(),
                   if (_error.isNotEmpty) _errorCard(_error),
-                  _sectionTitle('XML локаций (${_xmls.length})'),
-                  if (_xmls.isEmpty)
-                    _hint('Файлы .xml не найдены. Проверьте путь через кнопку "Пути".'),
-                  for (final e in groups.entries)
-                    _xmlGroup(
-                      e.key,
-                      e.value,
-                      initiallyOpen: _xmls.length <= 12,
+                  if (_xmls.isNotEmpty) ...[
+                    _sectionTitle('XML локаций (${_xmls.length})'),
+                    for (final e in groups.entries)
+                      _xmlGroup(
+                        e.key,
+                        e.value,
+                        initiallyOpen: _xmls.length <= 12,
+                      ),
+                  ],
+                  if (folders.isNotEmpty) ...[
+                    _sectionTitle('Текстуры (${folders.length})'),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final f in folders)
+                          _folderChip(
+                            f,
+                            isExtra: f.root != AppPaths.texDir,
+                          ),
+                      ],
                     ),
-                  _sectionTitle('Папки текстур (${folders.length})'),
-                  if (folders.isEmpty) _hint('Подпапки текстур не найдены'),
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      for (final f in folders) _folderChip(f.key, f.value),
-                    ],
-                  ),
+                  ],
                 ],
               ),
             ),
@@ -292,11 +375,6 @@ class _HomePageState extends State<HomePage> {
         ),
       );
 
-  Widget _hint(String text) => Padding(
-        padding: const EdgeInsets.all(6),
-        child: Text(text, style: const TextStyle(fontSize: 13)),
-      );
-
   Widget _sectionTitle(String text) => Padding(
         padding: const EdgeInsets.fromLTRB(4, 12, 4, 4),
         child: Text(
@@ -347,8 +425,8 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _folderChip(String folder, int count) {
-    final linked = _folderLinked(folder);
+  Widget _folderChip(TexFolder f, {required bool isExtra}) {
+    final linked = _folderLinked(f.name);
     return Chip(
       visualDensity: VisualDensity.compact,
       avatar: Icon(
@@ -356,7 +434,7 @@ class _HomePageState extends State<HomePage> {
         size: 16,
         color: linked ? Colors.lightGreen : null,
       ),
-      label: Text('$folder · $count'),
+      label: Text('${isExtra ? 'доп · ' : ''}${f.name} · ${f.count}'),
     );
   }
 }

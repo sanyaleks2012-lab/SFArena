@@ -1,57 +1,84 @@
 import 'fs.dart';
 
-/// Одна текстура из Textures/Locations.
+/// Одна текстура. ClassName в XML совпадает с [name].
 class TexEntry {
-  const TexEntry(this.name, this.path, this.folder);
+  const TexEntry(this.name, this.path, this.folder, this.root);
 
-  /// Имя без расширения — это и есть ClassName в XML.
+  /// Имя без расширения.
   final String name;
   final String path;
 
-  /// Первая подпапка относительно корня Textures/Locations.
+  /// Первая подпапка относительно корня, либо '(корень)'.
   final String folder;
+
+  /// Корень, из которого взята текстура.
+  final String root;
 }
 
-/// Индекс всех текстур локаций: по имени, по подпапкам.
-class TextureIndex {
-  TextureIndex._(this.root, this.entries, this.folderCounts, this._byName);
+/// Найденная подпапка текстур и количество картинок в ней.
+class TexFolder {
+  const TexFolder(this.name, this.root, this.count);
 
+  final String name;
   final String root;
+  final int count;
+}
+
+/// Индекс текстур из основной папки и дополнительных.
+class TextureIndex {
+  TextureIndex._(this.entries, this.folders, this._byName);
+
   final List<TexEntry> entries;
 
-  /// Подпапка -> количество картинок в ней.
-  final Map<String, int> folderCounts;
+  /// Только папки, в которых что-то найдено.
+  final List<TexFolder> folders;
 
   final Map<String, List<TexEntry>> _byName;
 
   static const _imageExts = {'png', 'jpg', 'jpeg', 'webp'};
 
-  static Future<TextureIndex> build(String root) async {
-    final files = await Fs.findFiles(root);
-    final prefix = root.endsWith('/') ? root : '$root/';
-
+  /// [roots]: первый — основная папка Textures/Locations, остальные — дополнительные.
+  /// Пустые или несуществующие папки просто не дают результатов.
+  static Future<TextureIndex> build(List<String> roots) async {
     final entries = <TexEntry>[];
-    final counts = <String, int>{};
     final byName = <String, List<TexEntry>>{};
+    final counts = <String, TexFolder>{};
 
-    for (final f in files) {
-      if (!_imageExts.contains(Fs.extLower(f))) continue;
-      final rel = f.startsWith(prefix) ? f.substring(prefix.length) : f;
-      final parts = rel.split('/');
-      final folder = parts.length > 1 ? parts.first : '(корень)';
-      final entry = TexEntry(Fs.baseNoExt(f), f, folder);
+    for (final root in roots.toSet()) {
+      final files = await Fs.findFiles(root);
+      final prefix = root.endsWith('/') ? root : '$root/';
 
-      entries.add(entry);
-      counts[folder] = (counts[folder] ?? 0) + 1;
-      byName.putIfAbsent(entry.name.toLowerCase(), () => []).add(entry);
+      for (final f in files) {
+        if (!_imageExts.contains(Fs.extLower(f))) continue;
+
+        final rel = f.startsWith(prefix) ? f.substring(prefix.length) : f;
+        final parts = rel.split('/');
+        final folder = parts.length > 1 ? parts.first : '(корень)';
+        final entry = TexEntry(Fs.baseNoExt(f), f, folder, root);
+
+        entries.add(entry);
+        byName.putIfAbsent(entry.name.toLowerCase(), () => []).add(entry);
+
+        final key = '$root|$folder';
+        final prev = counts[key];
+        counts[key] = TexFolder(folder, root, (prev?.count ?? 0) + 1);
+      }
     }
 
     entries.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
-    return TextureIndex._(root, entries, counts, byName);
+
+    final folders = counts.values.toList()
+      ..sort((a, b) {
+        final byRoot = roots.indexOf(a.root).compareTo(roots.indexOf(b.root));
+        if (byRoot != 0) return byRoot;
+        return a.name.toLowerCase().compareTo(b.name.toLowerCase());
+      });
+
+    return TextureIndex._(entries, folders, byName);
   }
 
   /// Подбирает текстуру под ClassName.
-  /// Если указан [hint] (имя XML), предпочитает папку, которая в него входит.
+  /// Если указан [hint] (путь XML), предпочитает папку, которая в него входит.
   TexEntry? find(String className, {String hint = ''}) {
     final list = _byName[className.toLowerCase()];
     if (list == null || list.isEmpty) return null;
