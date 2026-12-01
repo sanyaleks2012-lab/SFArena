@@ -72,6 +72,9 @@ class SceneDocument {
   double get width => _num(root.getAttribute('Width'), 1920);
   double get height => _num(root.getAttribute('Height'), 1080);
 
+  /// Фон корня из атрибута Color (например "0x000000"). Null, если атрибута нет.
+  Color? get rootColor => _parseColor(root.getAttribute('Color'));
+
   List<XmlElement> get layers =>
       root.childElements.where((e) => e.name.local == 'Layer').toList();
 

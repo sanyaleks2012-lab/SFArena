@@ -7,8 +7,10 @@ import '../core/texture_index.dart';
 import '../core/xml_index.dart';
 import 'editor_page.dart';
 
-/// Стартовый экран. Показывает только то, что найдено: XML, папки текстур.
-/// Пустые разделы не выводятся.
+/// Стартовый экран. Показывает только найденное.
+/// Подпапка XML выводится, только если в текстурах есть папка с тем же именем
+/// (например, arena/ в XML показывается лишь при наличии папки arena в текстурах).
+/// Файлы в корне локаций видны всегда.
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
 
@@ -18,12 +20,14 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   final ShizukuPermissionHandler _perm = ShizukuPermissionHandler.instance;
+  final TextEditingController _searchCtrl = TextEditingController();
 
   bool _loading = true;
   FsMode _mode = FsMode.none;
   List<XmlFile> _xmls = [];
   TextureIndex? _tex;
   String _error = '';
+  String _query = '';
 
   @override
   void initState() {
@@ -36,6 +40,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void dispose() {
     _perm.removeListener(_onPermChanged);
+    _searchCtrl.dispose();
     super.dispose();
   }
 
@@ -210,37 +215,58 @@ class _HomePageState extends State<HomePage> {
     await _refresh();
   }
 
-  /// Папка текстур, чьё имя встречается в пути XML (с подпапками).
-  String? _matchFolder(XmlFile x) {
-    final tex = _tex;
-    if (tex == null) return null;
-    final rel = x.relative.toLowerCase();
-    for (final f in tex.folders) {
-      if (f.name != '(корень)' && rel.contains(f.name.toLowerCase())) {
-        return f.name;
-      }
+  // ---------- фильтрация ----------
+
+  /// Имена папок текстур в нижнем регистре.
+  Set<String> get _textureNames => {
+        for (final f in _tex?.folders ?? const <TexFolder>[]) f.name.toLowerCase(),
+      };
+
+  /// Подпапка XML подходит, если один из её уровней совпадает с папкой текстур.
+  static String? _matchSegment(String folder, Set<String> names) {
+    for (final seg in folder.split('/')) {
+      if (names.contains(seg.toLowerCase())) return seg;
     }
     return null;
   }
 
-  bool _folderLinked(String folder) {
-    if (folder == '(корень)') return false;
-    final f = folder.toLowerCase();
-    return _xmls.any((x) => x.relative.toLowerCase().contains(f));
-  }
+  // ---------- интерфейс ----------
+
+  String _shizukuText(ShizukuState s) => switch (s) {
+        ShizukuState.checking => 'Shizuku: проверка...',
+        ShizukuState.notRunning => 'Shizuku не запущен или не установлен',
+        ShizukuState.noPermission => 'Shizuku запущен, разрешение не выдано',
+        ShizukuState.denied => 'Отказано. Нажмите "Выдать Shizuku" ещё раз',
+        ShizukuState.granted => 'Shizuku: разрешение выдано',
+      };
 
   @override
   Widget build(BuildContext context) {
-    final folders = _tex?.folders ?? const <TexFolder>[];
+    final names = _textureNames;
+    final q = _query.trim().toLowerCase();
 
-    // Группировка по подпапкам, порядок сохраняется (сортировка уже сделана при сканировании).
+    // Подпапки без папки текстур скрыты. Корень показываем всегда.
+    final withTextures = _xmls
+        .where((x) => x.folder.isEmpty || _matchSegment(x.folder, names) != null)
+        .toList();
+    final visible = q.isEmpty
+        ? withTextures
+        : withTextures.where((x) => x.relative.toLowerCase().contains(q)).toList();
+    final hiddenCount = _xmls.length - withTextures.length;
+
     final groups = <String, List<XmlFile>>{};
-    for (final x in _xmls) {
+    for (final x in visible) {
       groups.putIfAbsent(x.folder, () => []).add(x);
     }
 
-    // Отступ снизу, чтобы список не уходил под системную навигацию.
-    final bottomInset = MediaQuery.of(context).padding.bottom;
+    final folders = _tex?.folders ?? const <TexFolder>[];
+    final xmlSegments = {
+      for (final x in _xmls)
+        for (final seg in x.folder.split('/'))
+          if (seg.isNotEmpty) seg.toLowerCase(),
+    };
+
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
 
     return Scaffold(
       appBar: AppBar(
@@ -268,21 +294,45 @@ class _HomePageState extends State<HomePage> {
           : RefreshIndicator(
               onRefresh: _refresh,
               child: ListView(
-                padding: EdgeInsets.fromLTRB(12, 6, 12, 16 + bottomInset),
+                padding: EdgeInsets.fromLTRB(12, 4, 12, 16 + bottomInset),
                 children: [
                   _accessCard(),
                   if (_error.isNotEmpty) _errorCard(_error),
                   if (_xmls.isNotEmpty) ...[
-                    _sectionTitle('XML локаций (${_xmls.length})'),
-                    for (final e in groups.entries)
-                      _xmlGroup(
-                        e.key,
-                        e.value,
-                        initiallyOpen: _xmls.length <= 12,
+                    _sectionTitle(
+                      'Локации',
+                      '${visible.length} из ${_xmls.length}',
+                    ),
+                    _searchField(),
+                    if (visible.isEmpty)
+                      _note('Нет локаций с папкой текстур.')
+                    else
+                      Card(
+                        margin: EdgeInsets.zero,
+                        clipBehavior: Clip.antiAlias,
+                        child: Column(
+                          children: [
+                            for (final e in groups.entries) ...[
+                              if (e.key.isNotEmpty)
+                                _groupHeader(e.key, names),
+                              for (final x in e.value) _xmlTile(x),
+                            ],
+                          ],
+                        ),
+                      ),
+                    if (hiddenCount > 0 && q.isEmpty)
+                      _note(
+                        'Скрыто файлов в подпапках без папки текстур: '
+                        '$hiddenCount',
                       ),
                   ],
-                  if (folders.isNotEmpty) ...[
-                    _sectionTitle('Текстуры (${folders.length})'),
+                  _sectionTitle('Текстуры', '${folders.length}'),
+                  if (folders.isEmpty)
+                    _note(
+                      'Папки текстур не найдены. Проверьте путь или добавьте '
+                      'дополнительную папку.',
+                    )
+                  else
                     Wrap(
                       spacing: 6,
                       runSpacing: 6,
@@ -290,24 +340,16 @@ class _HomePageState extends State<HomePage> {
                         for (final f in folders)
                           _folderChip(
                             f,
+                            linked: xmlSegments.contains(f.name.toLowerCase()),
                             isExtra: f.root != AppPaths.texDir,
                           ),
                       ],
                     ),
-                  ],
                 ],
               ),
             ),
     );
   }
-
-  String _shizukuText(ShizukuState s) => switch (s) {
-        ShizukuState.checking => 'Shizuku: проверка...',
-        ShizukuState.notRunning => 'Shizuku не запущен или не установлен',
-        ShizukuState.noPermission => 'Shizuku запущен, разрешение не выдано',
-        ShizukuState.denied => 'Отказано. Нажмите "Выдать Shizuku" ещё раз',
-        ShizukuState.granted => 'Shizuku: разрешение выдано',
-      };
 
   Widget _accessCard() {
     return ListenableBuilder(
@@ -320,8 +362,9 @@ class _HomePageState extends State<HomePage> {
           FsMode.none => 'Доступа к файлам нет',
         };
         return Card(
+          margin: const EdgeInsets.only(top: 4),
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 6, 4, 2),
+            padding: const EdgeInsets.fromLTRB(12, 8, 4, 2),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -375,58 +418,104 @@ class _HomePageState extends State<HomePage> {
         ),
       );
 
-  Widget _sectionTitle(String text) => Padding(
-        padding: const EdgeInsets.fromLTRB(4, 12, 4, 4),
-        child: Text(
-          text,
-          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+  Widget _sectionTitle(String title, String trailing) => Padding(
+        padding: const EdgeInsets.fromLTRB(4, 14, 4, 6),
+        child: Row(
+          children: [
+            Text(
+              title,
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                trailing,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+          ],
         ),
       );
 
-  /// Файлы из корня — одной карточкой. Подпапки — раскрывающимися блоками.
-  Widget _xmlGroup(String folder, List<XmlFile> files,
-      {required bool initiallyOpen}) {
-    if (folder.isEmpty) {
-      return Card(
-        margin: const EdgeInsets.only(bottom: 4),
-        clipBehavior: Clip.antiAlias,
-        child: Column(children: [for (final x in files) _xmlTile(x)]),
+  Widget _note(String text) => Padding(
+        padding: const EdgeInsets.fromLTRB(4, 6, 4, 4),
+        child: Text(
+          text,
+          style: TextStyle(
+            fontSize: 12,
+            color: Theme.of(context).colorScheme.onSurfaceVariant,
+          ),
+        ),
       );
-    }
-    return Card(
-      margin: const EdgeInsets.only(bottom: 4),
-      clipBehavior: Clip.antiAlias,
-      child: ExpansionTile(
-        initiallyExpanded: initiallyOpen,
+
+  Widget _searchField() => Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: TextField(
+          controller: _searchCtrl,
+          decoration: InputDecoration(
+            hintText: 'Поиск локации',
+            prefixIcon: const Icon(Icons.search),
+            isDense: true,
+            border: const OutlineInputBorder(),
+            suffixIcon: _query.isEmpty
+                ? null
+                : IconButton(
+                    icon: const Icon(Icons.clear),
+                    onPressed: () {
+                      _searchCtrl.clear();
+                      setState(() => _query = '');
+                    },
+                  ),
+          ),
+          onChanged: (v) => setState(() => _query = v),
+        ),
+      );
+
+  /// Заголовок подпапки XML с именем папки текстур, которая её подтверждает.
+  Widget _groupHeader(String folder, Set<String> names) {
+    final match = _matchSegment(folder, names) ?? folder;
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 2),
+      child: Row(
+        children: [
+          const Icon(Icons.folder_outlined, size: 16),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              folder,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13),
+            ),
+          ),
+          Text(
+            'текстуры: $match',
+            style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _xmlTile(XmlFile x) => ListTile(
         dense: true,
         visualDensity: VisualDensity.compact,
-        leading: const Icon(Icons.folder_outlined, size: 20),
-        title: Text(folder, maxLines: 1, overflow: TextOverflow.ellipsis),
-        subtitle: Text('xml: ${files.length}'),
-        children: [for (final x in files) _xmlTile(x)],
-      ),
-    );
-  }
+        leading: const Icon(Icons.description_outlined, size: 20),
+        title: Text(x.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+        trailing: const Icon(Icons.chevron_right, size: 20),
+        onTap: () => _openEditor(x),
+      );
 
-  Widget _xmlTile(XmlFile x) {
-    final match = _matchFolder(x);
-    return ListTile(
-      dense: true,
-      visualDensity: VisualDensity.compact,
-      leading: const Icon(Icons.description_outlined, size: 20),
-      title: Text(x.name, maxLines: 1, overflow: TextOverflow.ellipsis),
-      subtitle: Text(
-        match == null ? 'текстуры не сопоставлены' : 'текстуры: $match',
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-      ),
-      trailing: const Icon(Icons.chevron_right, size: 20),
-      onTap: () => _openEditor(x),
-    );
-  }
-
-  Widget _folderChip(TexFolder f, {required bool isExtra}) {
-    final linked = _folderLinked(f.name);
+  Widget _folderChip(
+    TexFolder f, {
+    required bool linked,
+    required bool isExtra,
+  }) {
     return Chip(
       visualDensity: VisualDensity.compact,
       avatar: Icon(

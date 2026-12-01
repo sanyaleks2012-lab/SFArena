@@ -6,12 +6,15 @@ import '../core/scene_model.dart';
 
 /// Рисует сцену. Система координат: (0,0) — центр корня сцены, как в движке.
 /// [pan] и [zoom] задают положение и масштаб камеры относительно центра холста.
+/// Объекты из скрытых слоёв не рисуются (это только состояние редактора, в файл не пишется).
 class ScenePainter extends CustomPainter {
   ScenePainter({
     required this.items,
     required this.images,
     required this.rootW,
     required this.rootH,
+    required this.rootColor,
+    required this.hiddenLayers,
     required this.pan,
     required this.zoom,
     required this.selected,
@@ -23,16 +26,20 @@ class ScenePainter extends CustomPainter {
   final Map<String, ui.Image> images;
   final double rootW;
   final double rootH;
+
+  /// Фон корня из атрибута Color самого XML.
+  final Color rootColor;
+  final Set<int> hiddenLayers;
   final Offset pan;
   final double zoom;
   final SceneItem? selected;
 
+  static const _outside = Color(0xFF0E1015);
+  static const _selection = Color(0xFFFFC107);
+
   @override
   void paint(Canvas canvas, Size size) {
-    canvas.drawRect(
-      Offset.zero & size,
-      Paint()..color = const Color(0xFF0E1015),
-    );
+    canvas.drawRect(Offset.zero & size, Paint()..color = _outside);
 
     canvas.translate(size.width / 2 + pan.dx, size.height / 2 + pan.dy);
     canvas.scale(zoom);
@@ -42,9 +49,10 @@ class ScenePainter extends CustomPainter {
       width: rootW,
       height: rootH,
     );
-    canvas.drawRect(rootRect, Paint()..color = const Color(0xFF1A1D26));
+    canvas.drawRect(rootRect, Paint()..color = rootColor);
 
     for (final item in items) {
+      if (hiddenLayers.contains(item.layerIndex)) continue;
       _drawItem(canvas, item);
     }
 
@@ -57,18 +65,18 @@ class ScenePainter extends CustomPainter {
     );
 
     final s = selected;
-    if (s != null) {
+    if (s != null && !hiddenLayers.contains(s.layerIndex)) {
       canvas.drawRect(
         s.rect,
         Paint()
           ..style = PaintingStyle.stroke
-          ..color = const Color(0xFFFFC107)
+          ..color = _selection
           ..strokeWidth = 2 / zoom,
       );
       canvas.drawCircle(
         s.rect.center,
         4 / zoom,
-        Paint()..color = const Color(0xFFFFC107),
+        Paint()..color = _selection,
       );
     }
   }
@@ -82,7 +90,9 @@ class ScenePainter extends CustomPainter {
         r.center,
         18,
         Paint()
-          ..color = isPlayer ? const Color(0xDD69F0AE) : const Color(0xDDFF5252),
+          ..color = isPlayer
+              ? const Color(0xDD69F0AE)
+              : const Color(0xDDFF5252),
       );
       _text(canvas, item.label, r.center, 16, const Color(0xFF000000));
       return;
