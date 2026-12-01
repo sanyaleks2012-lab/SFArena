@@ -1,7 +1,7 @@
 # sfarena
 
 Редактор raid-локаций Shadow Fight 2 для Android.
-applicationId: `com.SFRaidTeam`, название в лаунчере: `sfarena`.
+applicationId: `com.SFRaidTeam.sfarena`, название в лаунчере: `sfarena`.
 
 ## Что умеет
 
