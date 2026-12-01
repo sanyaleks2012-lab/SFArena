@@ -34,6 +34,15 @@
             </intent-filter>
         </activity>
 
+        <!-- Провайдер Shizuku: через него менеджер Shizuku передаёт binder приложению.
+             Без него приложение не появляется в списке Shizuku. -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true" />
+
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />

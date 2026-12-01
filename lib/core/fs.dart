@@ -47,10 +47,6 @@ class Fs {
     return mode;
   }
 
-  /// 'granted' | 'denied' | 'not_running'
-  static Future<String> requestShizuku() async =>
-      await _native.invokeMethod<String>('requestShizuku') ?? 'denied';
-
   static Future<void> openAllFilesSettings() async {
     await _native.invokeMethod<void>('openAllFiles');
   }

@@ -4,7 +4,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
-import android.os.Bundle
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -15,39 +14,19 @@ import io.flutter.plugin.common.MethodChannel
 import rikka.shizuku.Shizuku
 
 /**
- * Мост к Shizuku и к доступу ко всем файлам.
+ * Нативный мост: доступ к файлам через shell Shizuku и статус.
+ * Запрос разрешения Shizuku делает Dart-часть (shizuku_permission.dart через пакет shizuku_api).
+ *
  * Канал "sfarena/native":
- *  status            -> {allFiles, shizukuRunning, shizukuGranted}
- *  requestShizuku    -> "granted" | "denied" | "not_running"
- *  openAllFiles      -> открывает настройки "Доступ ко всем файлам"
- *  exec {cmd}        -> String (stdout команды, выполненной через Shizuku от shell)
- *  readBytes {path}  -> ByteArray
+ *  status                  -> {allFiles, shizukuRunning, shizukuGranted}
+ *  openAllFiles            -> настройки "Доступ ко всем файлам"
+ *  exec {cmd}              -> String (stdout команды)
+ *  readBytes {path}        -> ByteArray
  *  writeBytes {path, data} -> Boolean
  */
 class MainActivity : FlutterActivity() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val shizukuRequestCode = 4242
-    private var pendingShizukuResult: MethodChannel.Result? = null
-
-    private val permissionListener = Shizuku.OnRequestPermissionResultListener { code, grant ->
-        if (code == shizukuRequestCode) {
-            pendingShizukuResult?.success(
-                if (grant == PackageManager.PERMISSION_GRANTED) "granted" else "denied"
-            )
-            pendingShizukuResult = null
-        }
-    }
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        Shizuku.addRequestPermissionResultListener(permissionListener)
-    }
-
-    override fun onDestroy() {
-        Shizuku.removeRequestPermissionResultListener(permissionListener)
-        super.onDestroy()
-    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -61,7 +40,6 @@ class MainActivity : FlutterActivity() {
                             "shizukuGranted" to shizukuGranted()
                         )
                     )
-                    "requestShizuku" -> requestShizuku(result)
                     "openAllFiles" -> {
                         openAllFilesSettings()
                         result.success(null)
@@ -113,25 +91,6 @@ class MainActivity : FlutterActivity() {
             false
         }
 
-    private fun requestShizuku(result: MethodChannel.Result) {
-        if (!shizukuRunning()) {
-            result.success("not_running")
-            return
-        }
-        if (shizukuGranted()) {
-            result.success("granted")
-            return
-        }
-        pendingShizukuResult?.success("denied")
-        pendingShizukuResult = result
-        try {
-            Shizuku.requestPermission(shizukuRequestCode)
-        } catch (e: Throwable) {
-            pendingShizukuResult = null
-            result.success("denied")
-        }
-    }
-
     private fun openAllFilesSettings() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         val intent = Intent(
@@ -142,8 +101,8 @@ class MainActivity : FlutterActivity() {
     }
 
     /**
-     * Shizuku не публикует newProcess в публичном API (в 13.x он приватный),
-     * поэтому вызываем его рефлексией. Работает, пока Shizuku выдал разрешение.
+     * newProcess в Shizuku API приватный (в 13.x), поэтому вызываем его рефлексией.
+     * Работает только при выданном разрешении Shizuku.
      */
     private fun newShizukuProcess(cmd: String): Process {
         val method = Shizuku::class.java.getDeclaredMethod(

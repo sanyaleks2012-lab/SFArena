@@ -2,10 +2,11 @@ import 'package:flutter/material.dart';
 
 import '../core/app_paths.dart';
 import '../core/fs.dart';
+import '../core/shizuku_permission.dart';
 import '../core/texture_index.dart';
 import 'editor_page.dart';
 
-/// Стартовый экран: сканирует два пути и показывает список XML и папок текстур.
+/// Стартовый экран: проверяет Shizuku, сканирует два пути и показывает списки XML и папок текстур.
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
 
@@ -14,6 +15,8 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
+  final ShizukuPermissionHandler _perm = ShizukuPermissionHandler.instance;
+
   bool _loading = true;
   FsMode _mode = FsMode.none;
   List<FsEntry> _xmls = [];
@@ -23,7 +26,22 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
+    _perm.addListener(_onPermChanged);
+    _perm.init();
     _scan();
+  }
+
+  @override
+  void dispose() {
+    _perm.removeListener(_onPermChanged);
+    super.dispose();
+  }
+
+  /// Как только Shizuku выдал доступ, пересканируем пути.
+  void _onPermChanged() {
+    if (_perm.granted && _mode != FsMode.shizuku) {
+      _refresh();
+    }
   }
 
   Future<void> _refresh() async {
@@ -31,7 +49,6 @@ class _HomePageState extends State<HomePage> {
     await _scan();
   }
 
-  /// Сканирует оба пути. Вызывается с уже выставленным _loading = true.
   Future<void> _scan() async {
     _error = '';
     try {
@@ -39,7 +56,8 @@ class _HomePageState extends State<HomePage> {
       if (_mode == FsMode.none) {
         _xmls = [];
         _tex = null;
-        _error = 'Нет доступа к файлам. Выдайте Shizuku или "Доступ ко всем файлам".';
+        _error = 'Нет доступа к файлам. Выдайте разрешение Shizuku '
+            'или включите "Доступ ко всем файлам".';
       } else {
         final entries = await Fs.list(AppPaths.xmlDir);
         _xmls = entries
@@ -55,14 +73,10 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _askShizuku() async {
-    final r = await Fs.requestShizuku();
-    final msg = switch (r) {
-      'granted' => 'Shizuku: доступ выдан',
-      'not_running' => 'Shizuku не запущен. Откройте приложение Shizuku и запустите сервис.',
-      _ => 'Доступ к Shizuku не выдан',
-    };
-    _snack(msg);
-    if (r == 'granted') await _refresh();
+    final ok = await _perm.request();
+    _snack(ok
+        ? 'Shizuku: разрешение выдано'
+        : 'Разрешение не выдано. Проверьте окно Shizuku.');
   }
 
   void _snack(String msg) {
@@ -183,8 +197,7 @@ class _HomePageState extends State<HomePage> {
                   if (_xmls.isEmpty)
                     const Padding(
                       padding: EdgeInsets.all(8),
-                      child: Text('Файлы .xml не найдены по пути:\n'
-                          'XML локаций — см. кнопку "Пути"'),
+                      child: Text('Файлы .xml не найдены. Проверьте путь через кнопку "Пути".'),
                     ),
                   for (final x in _xmls) _xmlTile(x),
                   _sectionTitle('Папки текстур (${folders.length})'),
@@ -200,37 +213,59 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  String _shizukuText(ShizukuState s) => switch (s) {
+        ShizukuState.checking => 'Shizuku: проверка...',
+        ShizukuState.notRunning => 'Shizuku не запущен или не установлен',
+        ShizukuState.noPermission => 'Shizuku запущен, разрешение ещё не выдано',
+        ShizukuState.denied => 'Доступ отклонён. Нажмите "Выдать Shizuku" ещё раз',
+        ShizukuState.granted => 'Shizuku: разрешение выдано',
+      };
+
   Widget _accessCard() {
-    final label = switch (_mode) {
-      FsMode.shizuku => 'Доступ: Shizuku',
-      FsMode.direct => 'Доступ: все файлы',
-      FsMode.none => 'Доступа нет',
-    };
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(label, style: const TextStyle(fontWeight: FontWeight.bold)),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
+    return ListenableBuilder(
+      listenable: _perm,
+      builder: (context, _) {
+        final modeText = switch (_mode) {
+          FsMode.shizuku => 'Доступ к файлам: Shizuku',
+          FsMode.direct => 'Доступ к файлам: все файлы',
+          FsMode.none => 'Доступа к файлам нет',
+        };
+        return Card(
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                FilledButton.tonal(
-                  onPressed: _askShizuku,
-                  child: const Text('Выдать Shizuku'),
+                Text(_shizukuText(_perm.state)),
+                const SizedBox(height: 4),
+                Text(
+                  modeText,
+                  style: const TextStyle(fontWeight: FontWeight.bold),
                 ),
-                OutlinedButton(
-                  onPressed: () => Fs.openAllFilesSettings(),
-                  child: const Text('Все файлы'),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    FilledButton.tonal(
+                      onPressed: _askShizuku,
+                      child: const Text('Выдать Shizuku'),
+                    ),
+                    OutlinedButton(
+                      onPressed: () => _perm.openShizuku(),
+                      child: const Text('Открыть Shizuku'),
+                    ),
+                    OutlinedButton(
+                      onPressed: () => Fs.openAllFilesSettings(),
+                      child: const Text('Все файлы'),
+                    ),
+                  ],
                 ),
               ],
             ),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
   }
 
