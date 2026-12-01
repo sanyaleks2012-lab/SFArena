@@ -10,13 +10,21 @@ import '../core/texture_index.dart';
 import 'scene_painter.dart';
 
 /// Графический редактор одного XML локации.
-/// Один палец: в режиме "объекты" двигает объект под пальцем, в режиме "камера" двигает вид.
-/// Два пальца: всегда масштаб и сдвиг вида.
+/// Режим "объекты": один палец двигает объект под пальцем.
+/// Режим "вид": один палец двигает камеру. Два пальца всегда двигают и масштабируют вид.
 class EditorPage extends StatefulWidget {
-  const EditorPage({super.key, required this.xmlPath, required this.textures});
+  const EditorPage({
+    super.key,
+    required this.xmlPath,
+    required this.textures,
+    this.hint = '',
+  });
 
   final String xmlPath;
   final TextureIndex textures;
+
+  /// Относительный путь XML (с подпапкой) — помогает выбрать папку текстур.
+  final String hint;
 
   @override
   State<EditorPage> createState() => _EditorPageState();
@@ -57,7 +65,9 @@ class _EditorPageState extends State<EditorPage> {
   @override
   void initState() {
     super.initState();
-    _hint = Fs.baseNoExt(widget.xmlPath);
+    _hint = widget.hint.isNotEmpty
+        ? widget.hint
+        : Fs.baseNoExt(widget.xmlPath);
     _load();
   }
 
@@ -77,7 +87,7 @@ class _EditorPageState extends State<EditorPage> {
       _scene = SceneDocument.parse(text);
       _loaded = true;
       _reloadItems();
-      _status = 'Объектов: ${_items.length}. Слоёв: ${_scene.layers.length}';
+      _status = 'Объектов: ${_items.length} · слоёв: ${_scene.layers.length}';
     } catch (e) {
       _status = 'Ошибка чтения: $e';
     }
@@ -350,9 +360,7 @@ class _EditorPageState extends State<EditorPage> {
         ),
         actions: [
           IconButton(
-            tooltip: _objectMode
-                ? 'Режим: объекты (нажмите, чтобы двигать вид)'
-                : 'Режим: вид (нажмите, чтобы двигать объекты)',
+            tooltip: _objectMode ? 'Сейчас: объекты' : 'Сейчас: вид',
             icon: Icon(_objectMode ? Icons.open_with : Icons.pan_tool_outlined),
             onPressed: () => setState(() => _objectMode = !_objectMode),
           ),
@@ -375,19 +383,11 @@ class _EditorPageState extends State<EditorPage> {
       ),
       body: Column(
         children: [
-          if (_busy) const LinearProgressIndicator(minHeight: 3),
+          if (_busy) const LinearProgressIndicator(minHeight: 2),
           Expanded(child: _canvas()),
-          if (_selected != null) _propsPanel(_selected!),
-          _bottomBar(),
+          _bottomPanel(),
         ],
       ),
-      floatingActionButton: _loaded
-          ? FloatingActionButton.extended(
-              onPressed: _openTexturePicker,
-              icon: const Icon(Icons.add_photo_alternate),
-              label: const Text('Добавить'),
-            )
-          : null,
     );
   }
 
@@ -425,53 +425,88 @@ class _EditorPageState extends State<EditorPage> {
     );
   }
 
-  Widget _propsPanel(SceneItem s) {
-    final title = s.isMarker
-        ? 'Маркер ${s.label} (${s.label == 'P' ? 'игрок' : 'враг'})'
-        : s.className;
-    return Card(
-      margin: const EdgeInsets.fromLTRB(8, 4, 8, 4),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 4, 4, 8),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    title,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.bold),
+  /// Нижняя панель: выбранный объект (если есть), выбор слоя, добавление.
+  /// SafeArea поднимает её над системной навигацией.
+  Widget _bottomPanel() {
+    final s = _selected;
+    final scheme = Theme.of(context).colorScheme;
+    return Material(
+      color: scheme.surface,
+      elevation: 8,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(8, 2, 8, 4),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (s != null) ..._selectionRows(s),
+              Row(
+                children: [
+                  Expanded(child: _layerDropdown()),
+                  IconButton.filledTonal(
+                    tooltip: 'Добавить текстуру',
+                    onPressed: _loaded ? _openTexturePicker : null,
+                    icon: const Icon(Icons.add_photo_alternate_outlined),
                   ),
-                ),
-                if (s.canDelete)
-                  IconButton(
-                    tooltip: 'Удалить',
-                    icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
-                    onPressed: _deleteSelected,
-                  ),
-                IconButton(
-                  tooltip: 'Снять выделение',
-                  icon: const Icon(Icons.close),
-                  onPressed: () => setState(() => _selected = null),
-                ),
-              ],
-            ),
-            Row(
-              children: [
-                _numField(s, 'X', s.x, (v) => s.x = v),
-                _numField(s, 'Y', s.y, (v) => s.y = v),
-                if (!s.isMarker) ...[
-                  _numField(s, 'W', s.w, (v) => s.w = v),
-                  _numField(s, 'H', s.h, (v) => s.h = v),
                 ],
-              ],
-            ),
-          ],
+              ),
+              if (_status.isNotEmpty)
+                Text(
+                  _status,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11, color: scheme.onSurfaceVariant),
+                ),
+            ],
+          ),
         ),
       ),
     );
+  }
+
+  List<Widget> _selectionRows(SceneItem s) {
+    final title = s.isMarker
+        ? 'Маркер ${s.label} (${s.label == 'P' ? 'игрок' : 'враг'})'
+        : s.className;
+    return [
+      Row(
+        children: [
+          Expanded(
+            child: Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.w600),
+            ),
+          ),
+          if (s.canDelete)
+            IconButton(
+              visualDensity: VisualDensity.compact,
+              tooltip: 'Удалить',
+              icon: const Icon(Icons.delete_outline, color: Colors.redAccent),
+              onPressed: _deleteSelected,
+            ),
+          IconButton(
+            visualDensity: VisualDensity.compact,
+            tooltip: 'Снять выделение',
+            icon: const Icon(Icons.close),
+            onPressed: () => setState(() => _selected = null),
+          ),
+        ],
+      ),
+      Row(
+        children: [
+          _numField(s, 'X', s.x, (v) => s.x = v),
+          _numField(s, 'Y', s.y, (v) => s.y = v),
+          if (!s.isMarker) ...[
+            _numField(s, 'W', s.w, (v) => s.w = v),
+            _numField(s, 'H', s.h, (v) => s.h = v),
+          ],
+        ],
+      ),
+    ];
   }
 
   Widget _numField(
@@ -482,14 +517,16 @@ class _EditorPageState extends State<EditorPage> {
   ) {
     return Expanded(
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4),
+        padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 2),
         child: TextFormField(
           key: ValueKey('${identityHashCode(s.node)}|${s.xKey}|$label|${value.round()}'),
           initialValue: value.round().toString(),
+          textAlign: TextAlign.center,
           keyboardType: const TextInputType.numberWithOptions(signed: true),
           decoration: InputDecoration(
             labelText: label,
             isDense: true,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
             border: const OutlineInputBorder(),
           ),
           onFieldSubmitted: (t) {
@@ -502,50 +539,25 @@ class _EditorPageState extends State<EditorPage> {
     );
   }
 
-  Widget _bottomBar() {
+  Widget _layerDropdown() {
     final layers = _loaded ? _scene.layers : <XmlElement>[];
-    return Material(
-      color: Theme.of(context).colorScheme.surface,
-      child: SafeArea(
-        top: false,
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Row(
-                children: [
-                  const Text('Слой для нового:'),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: layers.isEmpty
-                        ? const Text('слоёв нет')
-                        : DropdownButton<int>(
-                            isExpanded: true,
-                            value: _targetLayer < layers.length ? _targetLayer : 0,
-                            items: [
-                              for (var i = 0; i < layers.length; i++)
-                                DropdownMenuItem(
-                                  value: i,
-                                  child: Text(
-                                    '#$i  Type ${layers[i].getAttribute('Type') ?? '?'}'
-                                    '  Factor ${layers[i].getAttribute('Factor') ?? '?'}',
-                                  ),
-                                ),
-                            ],
-                            onChanged: (v) => setState(() => _targetLayer = v ?? 0),
-                          ),
-                  ),
-                ],
-              ),
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Text(_status, style: const TextStyle(fontSize: 12)),
-              ),
-            ],
+    if (layers.isEmpty) return const Text('слоёв нет');
+    return DropdownButton<int>(
+      isExpanded: true,
+      isDense: true,
+      value: _targetLayer < layers.length ? _targetLayer : 0,
+      items: [
+        for (var i = 0; i < layers.length; i++)
+          DropdownMenuItem(
+            value: i,
+            child: Text(
+              'Слой $i · T${layers[i].getAttribute('Type') ?? '?'}'
+              ' · F${layers[i].getAttribute('Factor') ?? '?'}',
+              overflow: TextOverflow.ellipsis,
+            ),
           ),
-        ),
-      ),
+      ],
+      onChanged: (v) => setState(() => _targetLayer = v ?? 0),
     );
   }
 }
@@ -583,16 +595,22 @@ class _TexturePickerState extends State<_TexturePicker> {
                   hintText: 'Поиск текстуры',
                   prefixIcon: Icon(Icons.search),
                   border: OutlineInputBorder(),
+                  isDense: true,
                 ),
                 onChanged: (v) => setState(() => _query = v),
               ),
             ),
             Expanded(
               child: ListView.builder(
+                padding: EdgeInsets.only(
+                  bottom: MediaQuery.of(context).padding.bottom,
+                ),
                 itemCount: list.length,
                 itemBuilder: (_, i) {
                   final e = list[i];
                   return ListTile(
+                    dense: true,
+                    visualDensity: VisualDensity.compact,
                     title: Text(e.name),
                     subtitle: Text(e.folder),
                     onTap: () => Navigator.pop(context, e),

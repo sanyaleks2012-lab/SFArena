@@ -4,9 +4,10 @@ import '../core/app_paths.dart';
 import '../core/fs.dart';
 import '../core/shizuku_permission.dart';
 import '../core/texture_index.dart';
+import '../core/xml_index.dart';
 import 'editor_page.dart';
 
-/// Стартовый экран: проверяет Shizuku, сканирует два пути и показывает списки XML и папок текстур.
+/// Стартовый экран: доступ к Shizuku, список XML (с подпапками) и папок текстур.
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
 
@@ -19,7 +20,7 @@ class _HomePageState extends State<HomePage> {
 
   bool _loading = true;
   FsMode _mode = FsMode.none;
-  List<FsEntry> _xmls = [];
+  List<XmlFile> _xmls = [];
   TextureIndex? _tex;
   String _error = '';
 
@@ -59,11 +60,7 @@ class _HomePageState extends State<HomePage> {
         _error = 'Нет доступа к файлам. Выдайте разрешение Shizuku '
             'или включите "Доступ ко всем файлам".';
       } else {
-        final entries = await Fs.list(AppPaths.xmlDir);
-        _xmls = entries
-            .where((e) => !e.isDir && e.name.toLowerCase().endsWith('.xml'))
-            .toList()
-          ..sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
+        _xmls = await scanXmlFiles(AppPaths.xmlDir);
         _tex = await TextureIndex.build(AppPaths.texDir);
       }
     } catch (e) {
@@ -84,7 +81,7 @@ class _HomePageState extends State<HomePage> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
-  void _openEditor(FsEntry x) {
+  void _openEditor(XmlFile x) {
     final tex = _tex;
     if (tex == null) {
       _snack('Текстуры не просканированы');
@@ -93,7 +90,11 @@ class _HomePageState extends State<HomePage> {
     Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => EditorPage(xmlPath: x.path, textures: tex),
+        builder: (_) => EditorPage(
+          xmlPath: x.path,
+          textures: tex,
+          hint: x.relative,
+        ),
       ),
     );
   }
@@ -138,26 +139,35 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
-  /// Подпапка текстур, в имени которой встречается имя XML.
-  String? _matchFolder(String xmlName) {
+  /// Папка текстур, чьё имя встречается в пути XML (с подпапками).
+  String? _matchFolder(XmlFile x) {
     final tex = _tex;
     if (tex == null) return null;
-    final n = xmlName.toLowerCase();
+    final rel = x.relative.toLowerCase();
     for (final f in tex.folderCounts.keys) {
-      if (f != '(корень)' && n.contains(f.toLowerCase())) return f;
+      if (f != '(корень)' && rel.contains(f.toLowerCase())) return f;
     }
     return null;
   }
 
   bool _folderLinked(String folder) {
     final f = folder.toLowerCase();
-    return _xmls.any((x) => x.name.toLowerCase().contains(f));
+    return _xmls.any((x) => x.relative.toLowerCase().contains(f));
   }
 
   @override
   Widget build(BuildContext context) {
     final folders = (_tex?.folderCounts.entries.toList() ?? [])
       ..sort((a, b) => a.key.toLowerCase().compareTo(b.key.toLowerCase()));
+
+    // Группировка по подпапкам, порядок сохраняется (сортировка уже сделана при сканировании).
+    final groups = <String, List<XmlFile>>{};
+    for (final x in _xmls) {
+      groups.putIfAbsent(x.folder, () => []).add(x);
+    }
+
+    // Отступ снизу, чтобы список не уходил под системную навигацию.
+    final bottomInset = MediaQuery.of(context).padding.bottom;
 
     return Scaffold(
       appBar: AppBar(
@@ -180,33 +190,28 @@ class _HomePageState extends State<HomePage> {
           : RefreshIndicator(
               onRefresh: _refresh,
               child: ListView(
-                padding: const EdgeInsets.all(12),
+                padding: EdgeInsets.fromLTRB(12, 6, 12, 16 + bottomInset),
                 children: [
                   _accessCard(),
-                  if (_error.isNotEmpty) ...[
-                    const SizedBox(height: 12),
-                    Card(
-                      color: Theme.of(context).colorScheme.errorContainer,
-                      child: Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Text(_error),
-                      ),
-                    ),
-                  ],
+                  if (_error.isNotEmpty) _errorCard(_error),
                   _sectionTitle('XML локаций (${_xmls.length})'),
                   if (_xmls.isEmpty)
-                    const Padding(
-                      padding: EdgeInsets.all(8),
-                      child: Text('Файлы .xml не найдены. Проверьте путь через кнопку "Пути".'),
+                    _hint('Файлы .xml не найдены. Проверьте путь через кнопку "Пути".'),
+                  for (final e in groups.entries)
+                    _xmlGroup(
+                      e.key,
+                      e.value,
+                      initiallyOpen: _xmls.length <= 12,
                     ),
-                  for (final x in _xmls) _xmlTile(x),
                   _sectionTitle('Папки текстур (${folders.length})'),
-                  if (folders.isEmpty)
-                    const Padding(
-                      padding: EdgeInsets.all(8),
-                      child: Text('Подпапки текстур не найдены'),
-                    ),
-                  for (final f in folders) _folderTile(f.key, f.value),
+                  if (folders.isEmpty) _hint('Подпапки текстур не найдены'),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final f in folders) _folderChip(f.key, f.value),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -216,8 +221,8 @@ class _HomePageState extends State<HomePage> {
   String _shizukuText(ShizukuState s) => switch (s) {
         ShizukuState.checking => 'Shizuku: проверка...',
         ShizukuState.notRunning => 'Shizuku не запущен или не установлен',
-        ShizukuState.noPermission => 'Shizuku запущен, разрешение ещё не выдано',
-        ShizukuState.denied => 'Доступ отклонён. Нажмите "Выдать Shizuku" ещё раз',
+        ShizukuState.noPermission => 'Shizuku запущен, разрешение не выдано',
+        ShizukuState.denied => 'Отказано. Нажмите "Выдать Shizuku" ещё раз',
         ShizukuState.granted => 'Shizuku: разрешение выдано',
       };
 
@@ -225,37 +230,44 @@ class _HomePageState extends State<HomePage> {
     return ListenableBuilder(
       listenable: _perm,
       builder: (context, _) {
+        final ok = _perm.granted;
         final modeText = switch (_mode) {
-          FsMode.shizuku => 'Доступ к файлам: Shizuku',
-          FsMode.direct => 'Доступ к файлам: все файлы',
+          FsMode.shizuku => 'Файлы через Shizuku',
+          FsMode.direct => 'Файлы через доступ ко всем файлам',
           FsMode.none => 'Доступа к файлам нет',
         };
         return Card(
           child: Padding(
-            padding: const EdgeInsets.all(12),
+            padding: const EdgeInsets.fromLTRB(12, 6, 4, 2),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(_shizukuText(_perm.state)),
-                const SizedBox(height: 4),
-                Text(
-                  modeText,
-                  style: const TextStyle(fontWeight: FontWeight.bold),
-                ),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
+                Row(
                   children: [
-                    FilledButton.tonal(
+                    Icon(
+                      ok ? Icons.check_circle : Icons.info_outline,
+                      size: 18,
+                      color: ok ? Colors.lightGreen : Colors.orangeAccent,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(child: Text(_shizukuText(_perm.state))),
+                  ],
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(left: 26),
+                  child: Text(modeText, style: const TextStyle(fontSize: 12)),
+                ),
+                Wrap(
+                  children: [
+                    TextButton(
                       onPressed: _askShizuku,
                       child: const Text('Выдать Shizuku'),
                     ),
-                    OutlinedButton(
+                    TextButton(
                       onPressed: () => _perm.openShizuku(),
                       child: const Text('Открыть Shizuku'),
                     ),
-                    OutlinedButton(
+                    TextButton(
                       onPressed: () => Fs.openAllFilesSettings(),
                       child: const Text('Все файлы'),
                     ),
@@ -269,41 +281,82 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  Widget _sectionTitle(String text) => Padding(
-        padding: const EdgeInsets.fromLTRB(4, 16, 4, 6),
-        child: Text(
-          text,
-          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
+  Widget _errorCard(String text) => Padding(
+        padding: const EdgeInsets.only(top: 8),
+        child: Card(
+          color: Theme.of(context).colorScheme.errorContainer,
+          child: Padding(
+            padding: const EdgeInsets.all(10),
+            child: Text(text, style: const TextStyle(fontSize: 13)),
+          ),
         ),
       );
 
-  Widget _xmlTile(FsEntry x) {
-    final match = _matchFolder(x.name);
-    return Card(
-      child: ListTile(
-        leading: const Icon(Icons.description_outlined),
-        title: Text(x.name),
-        subtitle: Text(
-          match == null ? 'папка текстур по имени не найдена' : 'текстуры: $match',
+  Widget _hint(String text) => Padding(
+        padding: const EdgeInsets.all(6),
+        child: Text(text, style: const TextStyle(fontSize: 13)),
+      );
+
+  Widget _sectionTitle(String text) => Padding(
+        padding: const EdgeInsets.fromLTRB(4, 12, 4, 4),
+        child: Text(
+          text,
+          style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
         ),
-        trailing: const Icon(Icons.chevron_right),
-        onTap: () => _openEditor(x),
+      );
+
+  /// Файлы из корня — одной карточкой. Подпапки — раскрывающимися блоками.
+  Widget _xmlGroup(String folder, List<XmlFile> files,
+      {required bool initiallyOpen}) {
+    if (folder.isEmpty) {
+      return Card(
+        margin: const EdgeInsets.only(bottom: 4),
+        clipBehavior: Clip.antiAlias,
+        child: Column(children: [for (final x in files) _xmlTile(x)]),
+      );
+    }
+    return Card(
+      margin: const EdgeInsets.only(bottom: 4),
+      clipBehavior: Clip.antiAlias,
+      child: ExpansionTile(
+        initiallyExpanded: initiallyOpen,
+        dense: true,
+        visualDensity: VisualDensity.compact,
+        leading: const Icon(Icons.folder_outlined, size: 20),
+        title: Text(folder, maxLines: 1, overflow: TextOverflow.ellipsis),
+        subtitle: Text('xml: ${files.length}'),
+        children: [for (final x in files) _xmlTile(x)],
       ),
     );
   }
 
-  Widget _folderTile(String folder, int count) {
-    final linked = _folderLinked(folder);
-    return Card(
-      child: ListTile(
-        leading: const Icon(Icons.folder_outlined),
-        title: Text(folder),
-        subtitle: Text('картинок: $count'),
-        trailing: Icon(
-          linked ? Icons.link : Icons.link_off,
-          color: linked ? Colors.lightGreen : null,
-        ),
+  Widget _xmlTile(XmlFile x) {
+    final match = _matchFolder(x);
+    return ListTile(
+      dense: true,
+      visualDensity: VisualDensity.compact,
+      leading: const Icon(Icons.description_outlined, size: 20),
+      title: Text(x.name, maxLines: 1, overflow: TextOverflow.ellipsis),
+      subtitle: Text(
+        match == null ? 'текстуры не сопоставлены' : 'текстуры: $match',
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
       ),
+      trailing: const Icon(Icons.chevron_right, size: 20),
+      onTap: () => _openEditor(x),
+    );
+  }
+
+  Widget _folderChip(String folder, int count) {
+    final linked = _folderLinked(folder);
+    return Chip(
+      visualDensity: VisualDensity.compact,
+      avatar: Icon(
+        linked ? Icons.link : Icons.link_off,
+        size: 16,
+        color: linked ? Colors.lightGreen : null,
+      ),
+      label: Text('$folder · $count'),
     );
   }
 }
