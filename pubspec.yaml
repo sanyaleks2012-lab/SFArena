@@ -1,0 +1,18 @@
+name: sfarena
+description: Редактор raid-локаций Shadow Fight 2 (XML + текстуры) с доступом через Shizuku.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  xml: ^6.5.0
+
+dev_dependencies:
+  flutter_lints: ^4.0.0
+
+flutter:
+  uses-material-design: true
